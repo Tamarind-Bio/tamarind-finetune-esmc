@@ -29,6 +29,9 @@ import esmc_utils as eu
 TASK_TYPES = ("regression", "classification", "token-classification", "masked-lm")
 # The form has no valBatchSize (the runner reads it from the environment, default 8).
 DEFAULT_VAL_BATCH_SIZE = 8
+# The Trainer's loss and accuracy skip this label (run_esmc.py:589-591 uses it for the special tokens); a user label of
+# -100 is therefore a residue left out of training, as in the built-in.
+IGNORE_LABEL = -100
 
 
 class InputError(ValueError):
@@ -97,6 +100,9 @@ def parse_token_labels(df: pd.DataFrame, sequence_col: str, label_col: str) -> p
     wrong or missing supervision without a word. The count is checked here against the UNTRUNCATED sequence (`maxLength`
     truncation happens later and is not an error).
 
+    Labels are class ids: a negative one is rejected (it is out of range for the head and would crash the loss), except
+    `IGNORE_LABEL` (-100), the Trainer's own ignore index, which the built-in turned into a masked residue and so stays.
+
     A row fits with one label per character of the normalised sequence, or one per residue (the characters that are
     not a chain break `|`); they are the same number for a single chain. The built-in aligns label i to token i in
     both cases, so a multi-chain row with residue labels only shifts the labels after the chain break: that built-in
@@ -105,6 +111,7 @@ def parse_token_labels(df: pd.DataFrame, sequence_col: str, label_col: str) -> p
     parsed: list[list[int]] = []
     bad_values: list[str] = []
     bad_counts: list[str] = []
+    bad_ids: list[str] = []
     for sequence, text in zip(df[sequence_col], df[label_col].astype(str)):
         try:
             labels = [int(x) for x in text.split(",")]
@@ -117,6 +124,8 @@ def parse_token_labels(df: pd.DataFrame, sequence_col: str, label_col: str) -> p
         if len(labels) not in (n_chars, n_residues):
             expected = f"{n_residues}" if n_residues == n_chars else f"{n_residues} ({n_chars} if each ':' has one)"
             bad_counts.append(f"{sequence[:12]}... has {len(labels)} labels, expected {expected}")
+        if any(label < 0 and label != IGNORE_LABEL for label in labels):
+            bad_ids.append(f"{sequence[:12]}... has {min(labels)}")
         parsed.append(labels)
     if bad_values:
         raise InputError(
@@ -130,7 +139,40 @@ def parse_token_labels(df: pd.DataFrame, sequence_col: str, label_col: str) -> p
             f"{len(bad_counts)} of {len(df)} row(s) have the wrong number of labels (e.g. {'; '.join(bad_counts[:3])}). "
             f"Fix or remove those rows and resubmit."
         )
+    if bad_ids:
+        raise InputError(
+            f"Property column '{label_col}' holds a negative class label for token-classification in {len(bad_ids)} of "
+            f"{len(df)} row(s) (e.g. {'; '.join(bad_ids[:3])}). Class ids are 0 or higher (a negative id is out of "
+            f"range for the classifier head); {IGNORE_LABEL} is the one negative accepted, it leaves that residue out "
+            f"of training and accuracy. Fix or remove those rows and resubmit."
+        )
+    if max(max(labels) for labels in parsed) < 0:
+        raise InputError(
+            f"Property column '{label_col}' has no class label for token-classification: every label is "
+            f"{IGNORE_LABEL} (ignored). Label at least one residue with a class id of 0 or higher."
+        )
     return pd.Series(parsed, index=df.index, dtype=object)
+
+
+def check_regression_validation(val_labels: pd.Series, *, n_rows: int, seed: int) -> None:
+    """Reject a regression run whose validation split cannot be scored.
+
+    The score the run is ranked on is the Spearman correlation of the held-out 20% (`val_score`), which is undefined
+    for fewer than two rows and for rows that all carry one label. Then `val/score` is missing from every epoch, the
+    Trainer's own best-epoch pick never fires (a NaN never beats the best) and the platform has no objective to choose
+    a checkpoint by. The built-in trained such a run anyway and reported no score.
+    """
+    if len(val_labels) < 2:
+        raise InputError(
+            f"A regression run scores the model on 20% of the rows with a Spearman correlation, which needs at least "
+            f"2 of them; {n_rows} rows leave {len(val_labels)}. Provide at least 6 rows."
+        )
+    if val_labels.nunique() < 2:
+        raise InputError(
+            f"The {len(val_labels)} validation rows of this regression run (a seeded 20% split, seed {seed}) all have "
+            f"the label {val_labels.iloc[0]}, so the Spearman correlation is undefined and no epoch can be scored. "
+            f"Provide more rows or a label that varies, or change the seed."
+        )
 
 
 # ----------------------------------------------------------------------------------------------- data preparation
@@ -166,6 +208,12 @@ def prepare(
         class_to_idx = {c: i for i, c in enumerate(classes)}
         df["__label__"] = df[label_col].astype(str).map(class_to_idx)
         num_labels = len(classes)
+        if num_labels < 2:
+            raise InputError(
+                f"Classification needs at least 2 different classes in '{label_col}', but every one of the "
+                f"{len(df)} rows is '{classes[0]}'. A single class gives a head with one output and a loss of zero, "
+                f"and the trained model would return a raw score instead of class probabilities."
+            )
         eu.log(f"classification: {num_labels} classes -> {classes}")
     elif task_type == "token-classification":
         # Per-residue labels as a string like "0,1,0,1,...".
@@ -178,6 +226,8 @@ def prepare(
     # masked-lm: the collator produces labels from input_ids with dynamic masking
 
     train_df, val_df = train_test_split(df, test_size=0.2, random_state=seed)
+    if task_type == "regression":
+        check_regression_validation(val_df["__label__"], n_rows=len(df), seed=seed)
     return Prepared(
         size=size,
         task_type=task_type,

@@ -83,7 +83,8 @@ def read_input_table(csv_path: str | os.PathLike[str], sequence_col: str) -> pd.
 
 def predict_table(ld: Loaded, df: pd.DataFrame, sequence_col: str) -> list[dict[str, Any]]:
     """run_inference lines 809-845. One sequence per forward pass. Returns one dict per input row: every input column
-    (NaN as empty) plus the prediction columns:
+    (NaN as empty; the sequence column holds the normalised sequence, `:` written as `|`, as the built-in's output does)
+    plus the prediction columns:
 
       regression               predicted (float; the model's raw output)
       classification           one probability column per class (named from classes.json, else class_i) + Predicted Class

@@ -281,6 +281,10 @@ FILLER = [("ACDEFGH", "0,1,0,1,0,1,0"), ("KLMNPQR", "1,1,0,0,1,0,1"), ("STVWYAC"
         pytest.param(("AC:DE", "0,1,0,1"), None, id="chain break, residue labels only (as the built-in)"),
         pytest.param(("AC:DE", "0,1,2,0,1"), None, id="chain break, one label per character"),
         pytest.param(("AC:DE", "0,1,0"), "has 3 labels, expected 4 (5 if each ':' has one)", id="chain break, too few"),
+        # review round 2: a label is a class id (>= 0); -100 is the Trainer's ignore index and stays, as in the built-in
+        pytest.param(("ACDEF", "0,1,-1,1,0"), "negative class label", id="negative class id"),
+        pytest.param(("ACDEF", "0,-2,0,1,0"), "negative class label", id="negative class id, not the ignore index"),
+        pytest.param(("ACDEF", "0,-100,0,1,0"), None, id="ignore index stays, as in the built-in"),
     ],
 )
 def test_token_labels_must_match_the_sequence(env, row, error):
@@ -295,6 +299,47 @@ def test_token_labels_must_match_the_sequence(env, row, error):
     else:
         with pytest.raises(et.InputError, match=error.replace("(", r"\(").replace(")", r"\)")):
             et.prepare(**kwargs)
+
+
+def _prepare(csv_path: Path, task: str):
+    import esmc_train as et
+
+    return et.prepare(csv_path=csv_path, base_model="esmc-300m", task_type=task, training_mode="LoRA",
+                      sequence_col="seq", label_col="y", seed=42)
+
+
+def _rows(n: int, label) -> list[tuple[str, str]]:
+    return [("ACDEFGH", str(label(i))) for i in range(n)]
+
+
+@pytest.mark.parametrize(
+    "task, rows, error",
+    [
+        pytest.param("classification", _rows(6, lambda i: "IgG1"), "at least 2 different classes",
+                     id="classification, one class"),
+        pytest.param("classification", _rows(6, lambda i: ("a", "b")[i % 2]), None, id="classification, two classes"),
+        pytest.param("regression", _rows(2, lambda i: i), "needs at least 2 of them", id="regression, 2 rows"),
+        pytest.param("regression", _rows(5, lambda i: i), "needs at least 2 of them", id="regression, 5 rows"),
+        pytest.param("regression", _rows(6, lambda i: i), None, id="regression, 6 rows"),
+        pytest.param("regression", _rows(10, lambda i: 1.5), "all have the label 1.5",
+                     id="regression, every validation label equal"),
+        pytest.param("token-classification", [("ACDEF", "-100,-100,-100,-100,-100")] * 4, "no class label",
+                     id="token-classification, every label ignored"),
+    ],
+)
+def test_a_run_that_cannot_train_or_be_scored_is_rejected(env, task, rows, error):
+    """review round 2: a single-class classification head (loss 0, the predictor returns a raw score), a regression
+    validation split with fewer than 2 rows or one label (Spearman is NaN every epoch, so no val/score), and a
+    token-classification set with no class label are refused before any model is built."""
+    import esmc_train as et
+
+    csv_path = _token_csv(env / "cannot_train.csv", rows)
+    if error is None:
+        prep = _prepare(csv_path, task)
+        assert len(prep.train_df) + len(prep.val_df) == len(rows)
+    else:
+        with pytest.raises(et.InputError, match=error):
+            _prepare(csv_path, task)
 
 
 @pytest.mark.parametrize(

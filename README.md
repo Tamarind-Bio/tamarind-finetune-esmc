@@ -17,12 +17,15 @@ A copy of ESM-C (`esmc-300m` or `esmc-600m`) adapted with LoRA (default) or full
 **Inputs.** `csvFile`: a CSV with a sequence column and a property column. `sequenceColumn` and `propertyColumn`: the
 column names (defaults `sequence` and `label`). Rows with an empty sequence or label are dropped, at least 2 rows must
 remain, and a regression label must be numeric. A `:` in a sequence is read as a chain break (`|`).
+A `classification` run needs at least 2 different classes. A `regression` run is scored on a seeded 20% validation split
+with a Spearman correlation, so it needs at least 6 rows and that split must hold 2 or more different labels.
 For `token-classification` every row must have exactly one integer label per residue; a row with a different number of
 labels, or a label that is not an integer, is rejected before training (the built-in tool accepted any count and silently
-padded or dropped labels). Labels are matched to the characters of the sequence in order, and a chain break is one position
-of its own: in a multi-chain row the labels after the `:` shift by one unless the row also carries a label for the `:`
-(which then trains the break token as that class). Rows with residue labels only are accepted, as in the built-in tool,
-but are shifted. Example:
+padded or dropped labels). A label is a class id of 0 or higher; `-100` (the Trainer's ignore index) leaves that residue
+out of training and accuracy, as in the built-in tool, and any other negative number is rejected. Labels are matched to the
+characters of the sequence in order, and a chain break is one position of its own: in a multi-chain row the labels after
+the `:` shift by one unless the row also carries a label for the `:` (which then trains the break token as that class).
+Rows with residue labels only are accepted, as in the built-in tool, but are shifted. Example:
 
 ```csv
 sequence,label
@@ -80,6 +83,8 @@ in the built-in tool, so the reported `val/*` numbers are optimistic. Runs are r
 model's task is empty. A class probability never replaces another column: a class named like an input column, or named
 `predicted` or `Predicted Class`, gets its probability in `<class>_probability`. An input column that is itself called
 `predicted` or `Predicted Class` is replaced by the prediction, as in the built-in tool. Rows are returned for every non-empty sequence, one forward pass per sequence.
+The sequence column of the output holds the normalised sequence (a `:` chain break comes back as `|`), as in the built-in
+tool; every other input column is returned as read.
 Known behaviour carried over: prediction truncates at 4,096 tokens while training truncates at `maxLength` (default 1,024).
 
 ## Differences from the built-in Tamarind tool
@@ -104,6 +109,12 @@ Known behaviour carried over: prediction truncates at 4,096 tokens while trainin
 * **Token-label counts are checked.** The built-in tool accepted any number of labels per row and padded or dropped the
   difference without a message; here a row whose label count fits neither the residues nor the characters (see Inputs) stops
   the run with an error naming the rows. Rows that fit train exactly as before.
+* **Runs that cannot train or be scored are rejected.** Before training, the run stops with an error naming the problem for a
+  classification set with a single class (the built-in trained a one-output head whose loss is zero, and the model then
+  returned a raw score instead of class probabilities), a token-classification label below 0 other than `-100` (out of
+  range for the head, it crashes the loss) or with no class label at all, and a regression set whose validation split has
+  fewer than 2 rows or only one distinct label (the Spearman score is undefined, so no epoch can be ranked). Every input
+  that trained and was scored before trains exactly as before.
 * **Validation keeps only the logits.** The sequence and token heads also return a hidden state per residue, which the
   Trainer would hold for the whole validation set; it is dropped before caching, so a large validation set no longer fills
   the GPU. The metrics see the same logits.
