@@ -1,0 +1,228 @@
+"""CPU smoke: the REAL training path (data prep, split, LoRA / full finetuning, HF Trainer, tm_track hooks, save
+function, self-check) and the REAL predictor, on a tiny fixture, then the conformance checker.
+
+What is stubbed: the ESMC weights. A 2-layer, 64-wide ESMC with random weights is written in the converted layout
+(`<ESMC_HF_CACHE>/300m-mlm`) with the transformers build that ships models/esmc, so everything downstream of the
+checkpoint directory is the real code. The real 300M/600M weights (1.3 / 2.3 GB) are not exercised.
+
+Needs torch, the transformers build that ships models/esmc (patched for inputs_embeds, see docker/), peft, datasets,
+scikit-learn, pandas and the SDK at the pinned commit. Skipped when the esmc model code is not importable.
+"""
+
+from __future__ import annotations
+
+import csv
+import importlib.util
+import json
+import math
+import random
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parent.parent
+
+pytest.importorskip("torch")
+pytest.importorskip("peft")
+pytest.importorskip("datasets")
+pytest.importorskip("tamarind.finetune")
+esmc_modeling = pytest.importorskip("transformers.models.esmc.modeling_esmc")
+
+AA = "ACDEFGHIKLMNPQRSTVWY"
+
+
+def _load_checker():
+    spec = importlib.util.spec_from_file_location("check_conformance", ROOT / "dev" / "check_conformance.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.fixture(scope="session")
+def tiny_hf(tmp_path_factory) -> Path:
+    """A random-weight ESMC in the layout docker/convert_esmc.py writes: <cache>/300m-mlm/{config.json,model.safetensors}."""
+    from transformers.models.esmc.configuration_esmc import ESMCConfig
+
+    root = tmp_path_factory.mktemp("esmc_hf")
+    out = root / "300m-mlm"
+    import torch
+
+    torch.manual_seed(0)
+    config = ESMCConfig(d_model=64, n_heads=2, n_layers=2)
+    config.architectures = ["ESMCForMaskedLM"]
+    model = esmc_modeling.ESMCForMaskedLM(config)
+    model.save_pretrained(out, safe_serialization=True)
+    return root
+
+
+def _write_csv(path: Path, task: str, n: int = 30) -> None:
+    rng = random.Random(0)
+    with path.open("w", newline="") as handle:
+        writer = csv.writer(handle)
+        writer.writerow(["seq", "y", "note"])
+        for i in range(n):
+            seq = "".join(rng.choice(AA) for _ in range(rng.randint(8, 14)))
+            if task == "regression":
+                label = round(rng.random() * 3 + (seq.count("A") * 0.2), 4)
+            elif task == "classification":
+                label = ["low", "mid", "high"][i % 3]
+            elif task == "token-classification":
+                label = ",".join(str(rng.randint(0, 2)) for _ in seq)
+            else:
+                label = "x"
+            writer.writerow([seq, label, f"row{i}"])
+
+
+@pytest.fixture
+def env(tmp_path, monkeypatch, tiny_hf):
+    monkeypatch.setenv("TAMARIND_RUN_DIR", str(tmp_path / "run"))
+    monkeypatch.setenv("TAMARIND_HYPERPARAMETERS", "")
+    monkeypatch.setenv("TMPDIR", str(tmp_path / "tmp"))
+    (tmp_path / "tmp").mkdir()
+    monkeypatch.setenv("epochs", "2")
+    monkeypatch.setenv("batchSize", "4")
+    monkeypatch.setenv("gradientAccumulation", "1")
+    monkeypatch.setenv("maxLength", "32")
+    monkeypatch.setenv("loraRank", "2")
+    monkeypatch.setenv("baseModel", "esmc-300m")
+    monkeypatch.setenv("sequenceColumn", "seq")
+    monkeypatch.setenv("propertyColumn", "y")
+    monkeypatch.chdir(ROOT)
+    monkeypatch.syspath_prepend(str(ROOT))
+    import esmc_utils
+
+    monkeypatch.setattr(esmc_utils, "HF_CACHE_ROOT", tiny_hf)
+    return tmp_path
+
+
+def _train(env, monkeypatch, task: str, mode: str = "LoRA") -> Path:
+    csv_path = env / f"train_{task}.csv"
+    _write_csv(csv_path, task)
+    monkeypatch.setenv("csvFile", str(csv_path))
+    monkeypatch.setenv("taskType", task)
+    monkeypatch.setenv("trainingMode", mode)
+    import train
+
+    train.main()
+    return env / "run"
+
+
+def _registered(run_dir: Path) -> Path:
+    checker = _load_checker()
+    records = [json.loads(line) for line in (run_dir / "checkpoints.jsonl").read_text().splitlines() if line.strip()]
+    pick = checker.chosen_checkpoint(records, ("val/score", "max"), run_dir)
+    assert pick is not None, "no checkpoint would register"
+    return Path(pick[0])
+
+
+def _conformance(run_dir: Path, *require: str) -> subprocess.CompletedProcess:
+    args = [sys.executable, "dev/check_conformance.py", str(run_dir), "--objective", "val/score:max",
+            "--require-file", "tamarind_sidecar.json", "--source", "train.py"]
+    for name in require:
+        args += ["--require-file", name]
+    return subprocess.run(args, capture_output=True, text=True, cwd=ROOT, check=False)
+
+
+def _predict(registered: Path, csv_path: Path, out: Path) -> list[dict]:
+    done = subprocess.run(
+        [sys.executable, "-m", "tamarind.finetune", "predict", "--predictor", "train.py:EsmcPredictor",
+         "--weights", str(registered), "--input", f"csvFile={csv_path}", "--input", "sequenceColumn=seq",
+         "--out", str(out)],
+        capture_output=True, text=True, cwd=ROOT, check=False,
+        env={**__import__("os").environ, "ESMC_HF_CACHE": str(_hf_root(registered))},
+    )
+    assert done.returncode == 0, done.stdout + done.stderr
+    with out.open(newline="") as handle:
+        return list(csv.DictReader(handle))
+
+
+def _hf_root(_registered_dir: Path) -> Path:
+    import esmc_utils
+
+    return esmc_utils.HF_CACHE_ROOT
+
+
+def test_regression_lora_end_to_end(env, monkeypatch):
+    run_dir = _train(env, monkeypatch, "regression")
+    out = _conformance(run_dir, "adapter_model.safetensors", "adapter_config.json", "esmc_adapter_meta.json", "config.json")
+    assert out.returncode == 0, out.stdout + out.stderr
+
+    metrics = [json.loads(line) for line in (run_dir / "metrics.jsonl").read_text().splitlines() if line.strip()]
+    names = {k for m in metrics for k in m}
+    assert {"train/loss", "val/loss", "val/score", "val/spearman"} <= names
+    assert any("final/val/score" in m for m in metrics), "no step-less final summary"
+    assert not any(math.isnan(v) for m in metrics for v in m.values() if isinstance(v, float)), "NaN reached metrics.jsonl"
+    assert (run_dir / "datasets.jsonl").exists()
+    roles = {json.loads(line)["role"] for line in (run_dir / "datasets.jsonl").read_text().splitlines() if line.strip()}
+    assert roles == {"train", "validation"}
+
+    registered = _registered(run_dir)
+    sidecar = json.loads((registered / "tamarind_sidecar.json").read_text())
+    assert sidecar["task_type"] == "regression" and sidecar["size"] == "300m"
+    assert (registered / "tokenizer_config.json").exists() or (registered / "special_tokens_map.json").exists()
+
+    rows = _predict(registered, env / "train_regression.csv", env / "p.csv")
+    assert len(rows) == 30
+    assert {"seq", "y", "note", "predicted", "Predicted Class"} <= set(rows[0])
+    assert all(r["predicted"] not in ("", None) for r in rows) and all(r["Predicted Class"] == "" for r in rows)
+
+
+def test_classification_full_finetune_end_to_end(env, monkeypatch):
+    run_dir = _train(env, monkeypatch, "classification", mode="Full")
+    registered = _registered(run_dir)
+    # a full finetune saves the whole model, not an adapter, and still carries classes.json + the sidecar
+    assert (registered / "model.safetensors").exists() and (registered / "classes.json").exists()
+    assert not (registered / "adapter_model.safetensors").exists()
+    out = _conformance(run_dir, "model.safetensors", "classes.json", "config.json")
+    assert out.returncode == 0, out.stdout + out.stderr
+    assert json.loads((registered / "classes.json").read_text())["classes"] == ["high", "low", "mid"]
+
+    rows = _predict(registered, env / "train_classification.csv", env / "p.csv")
+    assert {"high", "low", "mid", "Predicted Class", "predicted"} <= set(rows[0])
+    assert {r["Predicted Class"] for r in rows} <= {"high", "low", "mid"}
+    assert all(abs(sum(float(r[c]) for c in ("high", "low", "mid")) - 1.0) < 1e-3 for r in rows)
+
+
+def test_token_classification_lora(env, monkeypatch):
+    run_dir = _train(env, monkeypatch, "token-classification")
+    registered = _registered(run_dir)
+    rows = _predict(registered, env / "train_token-classification.csv", env / "p.csv")
+    first = rows[0]
+    assert len(first["predicted"].split(",")) == len(first["seq"])  # one label per residue
+
+
+def test_masked_lm_lora_ranks_on_negative_loss(env, monkeypatch):
+    run_dir = _train(env, monkeypatch, "masked-lm")
+    metrics = [json.loads(line) for line in (run_dir / "metrics.jsonl").read_text().splitlines() if line.strip()]
+    stepped = [m for m in metrics if m.get("step") is not None and "val/score" in m and "val/loss" in m]
+    assert stepped and all(abs(m["val/score"] + m["val/loss"]) < 1e-9 for m in stepped)  # score = -loss
+    registered = _registered(run_dir)
+    rows = _predict(registered, env / "train_masked-lm.csv", env / "p.csv")
+    assert all(float(r["predicted"]) > 0 for r in rows)  # mean negative log-likelihood
+
+
+def test_inputs_are_checked_like_the_built_in(env, monkeypatch):
+    import esmc_train
+
+    bad = env / "bad.csv"
+    bad.write_text("seq,y\nACDEF,IgG1\nACDEG,IgG2\n")
+    with pytest.raises(esmc_train.InputError, match="must contain only numbers"):
+        esmc_train.read_training_csv(bad, "seq", "y", "regression")
+    with pytest.raises(esmc_train.InputError, match="not found in CSV"):
+        esmc_train.read_training_csv(bad, "nope", "y", "regression")
+    one = env / "one.csv"
+    one.write_text("seq,y\nACDEF,1.0\n")
+    with pytest.raises(esmc_train.InputError, match="fewer than 2"):
+        esmc_train.read_training_csv(one, "seq", "y", "regression")
+
+
+def test_val_score_is_the_built_ins_selection_metric():
+    import esmc_train as et
+
+    assert et.val_score("regression", {"eval_spearman": 0.5, "eval_loss": 9}) == 0.5
+    assert et.val_score("classification", {"eval_accuracy": 0.75}) == 0.75
+    assert et.val_score("token-classification", {"eval_accuracy": 0.6}) == 0.6
+    assert et.val_score("masked-lm", {"eval_loss": 2.5}) == -2.5
+    assert et.val_score("regression", {"eval_spearman": float("nan")}) is None  # constant predictions: not reported

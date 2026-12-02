@@ -1,0 +1,28 @@
+name: ci
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - name: lint
+        run: uvx ruff check --line-length 120 .
+      - name: validate the custom-tool folder (local, no auth)
+        run: uvx --from tamarind-cli==0.7.1 tamarind --json custom-tools validate .
+      - name: smoke test (CPU, no Docker, no GPU; a tiny random-weight ESMC stands in for the 1.3 / 2.3 GB weights)
+        run: |
+          uv venv --python 3.12 .ci-venv
+          . .ci-venv/bin/activate
+          uv pip install --index-strategy unsafe-best-match --extra-index-url https://download.pytorch.org/whl/cpu \
+            torch==2.6.0 "numpy<2" scipy einops safetensors huggingface_hub tokenizers accelerate peft==0.19.1 \
+            "datasets<3" "pyarrow<20" scikit-learn pandas pytest
+          uv pip install --constraint <(printf 'torch==2.6.0\nnumpy<2\n') \
+            https://github.com/Tamarind-Bio/tamarind-cli/archive/23aa8b33d5e0af24c53518a4eb9739329696eecf.tar.gz \
+            https://github.com/evolutionaryscale/transformers/archive/ef32577f55da19a4989cd7b22e004dc43a4998cb.tar.gz
+          python docker/patch_esmc_inputs_embeds.py
+          python -m pytest tests -q

@@ -1,0 +1,50 @@
+{
+  "displayName": "ESMC Property Prediction (finetune)",
+  "description": "Finetune ESM-C (300M or 600M) on your own labelled sequences with LoRA or full finetuning: per-sequence regression or classification, per-residue classification, or masked-LM domain adaptation. Live loss and score curves, best-epoch model, and a predictor for the models it trains.",
+  "gpuType": "L40S",
+  "memory": "24Gi",
+  "cpu": 3,
+  "homeDiskGi": 50,
+  "inputs": [
+    {
+      "name": "baseModel",
+      "type": "dropdown",
+      "options": ["esmc-300m", "esmc-600m"],
+      "default": "esmc-600m",
+      "displayName": "Base Model",
+      "descr": "Pretrained ESMC backbone to finetune. 6B finetune is not available."
+    },
+    {
+      "name": "taskType",
+      "type": "dropdown",
+      "options": ["regression", "classification", "token-classification", "masked-lm"],
+      "default": "regression",
+      "displayName": "Task Type",
+      "descr": "Prediction objective. Regression / classification operate per-sequence; token-classification is per-residue; masked-lm is domain-adaptation LM continuation."
+    },
+    {
+      "name": "csvFile",
+      "type": "file",
+      "extension": ["csv"],
+      "required": true,
+      "displayName": "Training Data (CSV)",
+      "descr": "CSV with a sequence column and a property column. For token-classification, the property column should be comma-separated integer labels per residue."
+    },
+    {
+      "name": "sequenceColumn",
+      "type": "text",
+      "required": true,
+      "default": "sequence",
+      "displayName": "Sequence Column",
+      "descr": "Name of the CSV column containing amino-acid sequences."
+    },
+    {
+      "name": "propertyColumn",
+      "type": "text",
+      "required": true,
+      "default": "label",
+      "displayName": "Property Column",
+      "descr": "Name of the CSV column containing labels (required even for masked-lm, which ignores them)."
+    }
+  ]
+}

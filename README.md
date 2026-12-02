@@ -1,2 +1,125 @@
-# tamarind-finetune-esmc
-Tamarind finetuning tool: esmc-finetune. Training with live metrics, plus a predictor for the models it trains.
+# ESMC Property Prediction (finetune)
+
+Finetune ESM-C (300M or 600M) on your own labelled protein sequences on Tamarind, watch the loss and score curves live,
+compare runs in Experiments, and run the trained model. Open source; fork it to change the training.
+
+## What it trains
+
+A copy of ESM-C (`esmc-300m` or `esmc-600m`) adapted with LoRA (default) or full finetuning, for one of four tasks:
+
+| Task type | Labels in the property column | Head |
+|---|---|---|
+| `regression` | a number per sequence | one output |
+| `classification` | a class name per sequence | one output per class |
+| `token-classification` | comma-separated integer labels, one per residue (`0,1,0,2,...`) | per-residue classifier |
+| `masked-lm` | ignored (the column must still exist) | the pretrained LM head, domain adaptation |
+
+**Inputs.** `csvFile`: a CSV with a sequence column and a property column. `sequenceColumn` and `propertyColumn`: the
+column names (defaults `sequence` and `label`). Rows with an empty sequence or label are dropped, at least 2 rows must
+remain, and a regression label must be numeric. A `:` in a sequence is read as a chain break (`|`).
+Example:
+
+```csv
+sequence,label
+MKTAYIAKQRQISFVKSHFSRQ,0.82
+MKLVFFAEDVGSNKGAIIGLM,1.37
+```
+
+## Settings
+
+Hyperparameters (the form settings of the built-in tool that change training; also sweep axes):
+
+| Setting | Type | Default | Meaning |
+|---|---|---|---|
+| `trainingMode` | `LoRA` / `Full` | `LoRA` | LoRA adapter, or finetune every weight |
+| `epochs` | int | 20 | passes over the training set |
+| `learningRate` | float | 3e-4 | peak learning rate (the Trainer's default linear decay, no warmup) |
+| `batchSize` | int | 2 | per-device batch size |
+| `gradientAccumulation` | int | 4 | micro-batches per optimizer step |
+| `loraRank` | int | 8 | LoRA rank (alpha is twice the rank); ignored when `trainingMode` is `Full` |
+| `dropout` | float | 0.1 | dropout of the classifier head (not of the LoRA adapter) |
+| `maxLength` | int | 1024 | sequences are truncated to this many tokens |
+| `seed` | int | 42 | training seed, **and the seed of the 80/20 split**: a different `seed` is a different validation set, so do not sweep it and compare the scores |
+
+Inputs (not hyperparameters): `baseModel` (`esmc-300m` or `esmc-600m`, default `esmc-600m`), `taskType` (default
+`regression`), `csvFile`, `sequenceColumn`, `propertyColumn`. The numeric bounds above are sanity bounds added here; the
+built-in form had none.
+
+## What it reports
+
+* Live, every 10 optimizer steps (thinned to stay under 2,000 points): `train/loss`, `train/lr`, `train/grad_norm`, `epoch`.
+* Every epoch, on the validation split: `val/loss` and `val/spearman` (regression) or `val/accuracy` (classification and
+  token classification); masked-LM has `val/loss` only.
+* `val/score`, one task-agnostic higher-is-better number the platform ranks on: Spearman (regression), accuracy
+  (classification, token classification) or **negative** validation loss (masked-LM). These are the metrics the built-in
+  tool picked its best epoch with, so the best checkpoint by `val/score` is the epoch it kept.
+* Checkpoints: the best epoch by `val/score` (max), registered as the model.
+* Final: the best epoch is reloaded and re-evaluated (as the built-in did), logged at the best step and as `final/*`.
+  A non-finite value (for example the Spearman of constant predictions) is dropped, not written as `NaN`.
+* Datasets: train and validation fingerprints (`tm.log_dataset`, keyed on the sequence and label columns).
+
+**No test split and no held-out score.** The 20% validation split picks the epoch and also reports the score, exactly as
+in the built-in tool, so the reported `val/*` numbers are optimistic. Runs are ranked on the validation score.
+
+## Serving the model
+
+`@tm.predictor` (L40S, 24Gi), models trained by this tool only. Inputs: `csvFile` (a CSV with a sequence column) and
+`sequenceColumn`. Output `predictions.csv`: every input column plus
+
+* regression: `predicted`, the raw model output;
+* classification: one probability column per class plus `Predicted Class`;
+* token classification: `predicted`, comma-joined label ids per residue;
+* masked-LM: `predicted`, the mean negative log-likelihood of the sequence under one unmasked pass.
+
+`predicted` and `Predicted Class` are both declared columns, so every row carries both; the one that does not apply to the
+model's task is empty. Rows are returned for every non-empty sequence, one forward pass per sequence.
+Known behaviour carried over: prediction truncates at 4,096 tokens while training truncates at `maxLength` (default 1,024).
+
+## Differences from the built-in Tamarind tool
+
+* **Best epoch ships.** The built-in shipped the best epoch too (`load_best_model_at_end`); the difference is that the
+  model is now saved through `tm.checkpoint` at every improving epoch, and the platform registers the best by `val/score`.
+  A Full finetune of 600M writes about 2.4 GB per improving checkpoint (LoRA: a few MB).
+* **Conversion of the base weights moved to image build.** The built-in converted the public `.pth` to Hugging Face
+  safetensors on first use at run time into a cache under `/home/ubuntu`; here it happens once in the Dockerfile
+  (`docker/convert_esmc.py`), under `/opt/esmc/hf`.
+* **Public sources.** The model code is the `transformers` commit `ef32577f55da19a4989cd7b22e004dc43a4998cb` from the
+  public `evolutionaryscale/transformers` repository (the built-in image installs the same commit from
+  `Biohub/transformers`, which now returns 404), plus the same `inputs_embeds` patch. flash-attn 2.7.4.post1, torch 2.6.0,
+  peft 0.19.1 as in the built-in image.
+* **Memory and time.** 24Gi and L40S as before; `timeout_hours` is 16, the platform's default cap for the built-in tool.
+  There is no epoch cap (the built-in had none).
+* **Not carried over:** the built-in wrote `out/history.json` and `out/metrics.json` (unfiltered, so it could carry
+  `NaN` and `eval_runtime`); the live series and the final summary replace them. The 6B backbone (not offered by the
+  built-in form) is not in the image. Debug-only helper prints are dropped.
+* **Self-check.** The built-in re-loaded the saved model after training (regression only) and deleted it if the
+  reload did not reproduce the predictions. The same check runs here; on failure the run exits 1 and the recorded
+  checkpoints are deleted.
+* Adapter weights are saved in training precision (fp32) at each improving epoch; the built-in saved regression adapters
+  after casting to bf16. Prediction casts to bf16 on GPU either way.
+
+## Upstream and licences
+
+* Model code: `transformers` (Apache-2.0) at commit `ef32577f55da19a4989cd7b22e004dc43a4998cb`, 4.57.6, which adds
+  `models/esmc` (Copyright Biohub, Apache-2.0 headers). The `esm` package (MIT, Copyright 2026 Chan Zuckerberg Biohub) is
+  not used by this tool.
+* Weights: `biohub/esmc-300m-2024-12` and `biohub/esmc-600m-2024-12` on Hugging Face, revisions
+  `7f10b20ae75017b2dbc884070e03434515709a8d` and `e4d83bc7e10fd55c92e598e545f4a76bf04a6e5c`, files sha256-checked at build.
+  Their model cards list the licences `mit` and `other`; the `other` link points at a third-party-libraries notice. Tamarind's
+  own catalogue describes the weights as "Cambrian Open License". **These statements differ and need a human read before
+  the repository or an image holding the weights is published.**
+* `docker/convert_esmc.py`: Tamarind's own converter (Apache-2.0).
+* Finetuning method: LoRA through `peft` (Apache-2.0).
+
+## Develop locally (CPU, no Docker)
+
+The smoke test builds a tiny random-weight ESMC (the real weights are 1.3 and 2.3 GB) and runs the real training path,
+the predictor and the conformance checker on it. It needs torch, the `transformers` commit above with
+`docker/patch_esmc_inputs_embeds.py` applied, peft, datasets, scikit-learn and the SDK; see `.github/workflows/ci.yml`.
+
+```bash
+python -m pytest tests -q
+python dev/check_conformance.py tamarind_run --objective val/score:max --require-file tamarind_sidecar.json --source train.py
+```
+
+`tm_track.py` and `dev/check_conformance.py` are shared across the Tamarind finetuning repos and identical in each.
