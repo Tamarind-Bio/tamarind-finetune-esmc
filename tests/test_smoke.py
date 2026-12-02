@@ -226,3 +226,102 @@ def test_val_score_is_the_built_ins_selection_metric():
     assert et.val_score("token-classification", {"eval_accuracy": 0.6}) == 0.6
     assert et.val_score("masked-lm", {"eval_loss": 2.5}) == -2.5
     assert et.val_score("regression", {"eval_spearman": float("nan")}) is None  # constant predictions: not reported
+
+
+# ------------------------------------------------------------------------------------------ review round 1 contracts
+
+HP = {"epochs": 1, "learningRate": 3e-4, "batchSize": 4, "gradientAccumulation": 1, "dropout": 0.1, "seed": 42,
+      "loraRank": 2, "maxLength": 32}
+
+
+@pytest.mark.parametrize("task", ["regression", "classification", "token-classification"])
+def test_validation_caches_logits_not_hidden_states(env, monkeypatch, task):
+    """The sequence and token heads return (logits, last_hidden_state). The Trainer caches what the model returns for
+    the whole validation set and hands it to compute_metrics, so a hidden state per example would fill the GPU."""
+    import numpy as np
+
+    import esmc_train as et
+
+    csv_path = env / f"cache_{task}.csv"
+    _write_csv(csv_path, task)
+    prep = et.prepare(csv_path=csv_path, base_model="esmc-300m", task_type=task, training_mode="LoRA",
+                      sequence_col="seq", label_col="y", seed=42, hp=HP)
+    trainer, _tok, _device = et.build_trainer(prep, HP)
+    seen = []
+
+    def record(eval_pred):
+        seen.append(eval_pred.predictions)
+        return {}
+
+    trainer.compute_metrics = record
+    trainer.evaluate()
+    assert len(seen) == 1
+    assert isinstance(seen[0], np.ndarray), f"the Trainer cached {type(seen[0]).__name__}, not just the logits"
+    assert seen[0].shape[-1] == prep.num_labels  # the head's width, not the model's d_model (64 here)
+
+
+def _token_csv(path: Path, rows: list[tuple[str, str]]) -> Path:
+    with path.open("w", newline="") as handle:
+        writer = csv.writer(handle)
+        writer.writerow(["seq", "y"])
+        writer.writerows(rows)
+    return path
+
+
+FILLER = [("ACDEFGH", "0,1,0,1,0,1,0"), ("KLMNPQR", "1,1,0,0,1,0,1"), ("STVWYAC", "0,0,0,1,1,1,0")]
+
+
+@pytest.mark.parametrize(
+    "row, error",
+    [
+        pytest.param(("ACDEF", "0,1,0,1,0"), None, id="one label per residue"),
+        pytest.param(("ACDEF", "0,1,0"), "has 3 labels, expected 5", id="fewer labels than residues"),
+        pytest.param(("ACDEF", "0,1,0,1,0,1"), "has 6 labels, expected 5", id="more labels than residues"),
+        pytest.param(("ACDEF", "0,x,0,1,0"), "do not parse", id="label that is not an integer"),
+        pytest.param(("AC:DE", "0,1,0,1"), None, id="chain break, residue labels only (as the built-in)"),
+        pytest.param(("AC:DE", "0,1,2,0,1"), None, id="chain break, one label per character"),
+        pytest.param(("AC:DE", "0,1,0"), "has 3 labels, expected 4 (5 if each ':' has one)", id="chain break, too few"),
+    ],
+)
+def test_token_labels_must_match_the_sequence(env, row, error):
+    import esmc_train as et
+
+    csv_path = _token_csv(env / "tok.csv", [*FILLER, row])
+    kwargs = {"csv_path": csv_path, "base_model": "esmc-300m", "task_type": "token-classification",
+              "training_mode": "LoRA", "sequence_col": "seq", "label_col": "y", "seed": 42}
+    if error is None:
+        prep = et.prepare(**kwargs)
+        assert len(prep.train_df) + len(prep.val_df) == 4
+    else:
+        with pytest.raises(et.InputError, match=error.replace("(", r"\(").replace(")", r"\)")):
+            et.prepare(**kwargs)
+
+
+@pytest.mark.parametrize(
+    "classes, inputs, columns",
+    [
+        pytest.param(["high", "low"], ["seq", "note"], {"high": "high", "low": "low"}, id="no collision, names kept"),
+        pytest.param(["high", "low"], ["seq", "low"], {"high": "high", "low": "low_probability"}, id="input column"),
+        pytest.param(["predicted", "x"], ["seq"], {"predicted": "predicted_probability", "x": "x"}, id="reserved"),
+        pytest.param(["Predicted Class", "x"], ["seq"], {"Predicted Class": "Predicted Class_probability", "x": "x"},
+                     id="reserved, second column"),
+        pytest.param(["a", "a_probability"], ["a"], {"a": "a_probability_2", "a_probability": "a_probability"},
+                     id="renamed column does not take another class's name"),
+    ],
+)
+def test_class_probabilities_never_replace_input_or_prediction_columns(classes, inputs, columns):
+    import pandas as pd
+
+    import esmc_predict as ep
+
+    assert ep.probability_columns(classes, inputs) == columns
+
+    df = pd.DataFrame({name: [f"in_{name}"] for name in inputs})
+    probs = {name: 1.0 / (i + 2) for i, name in enumerate(classes)}
+    [row] = ep.build_rows(df, [probs], classification=True)
+    for name in inputs:
+        if name not in ep.PREDICTION_COLUMNS:
+            assert row[name] == f"in_{name}", f"input column {name!r} was overwritten"
+    for name, column in columns.items():
+        assert row[column] == probs[name], f"probability of class {name!r} was lost"
+    assert row["Predicted Class"] == classes[0] and row["predicted"] is None

@@ -121,18 +121,55 @@ def predict_table(ld: Loaded, df: pd.DataFrame, sequence_col: str) -> list[dict[
                 nll = -lp[range(len(token_ids)), token_ids].mean()
                 preds.append(float(nll))
 
-    base_rows = df.astype(object).where(df.notna(), None).to_dict("records")
-    rows: list[dict[str, Any]] = []
     classification = ld.arch == "ESMCForSequenceClassification" and ld.num_labels > 1
+    rows = build_rows(df, preds, classification)
+    eu.log(f"esmc-inference done: {len(rows)} predictions")
+    return rows
+
+
+PREDICTION_COLUMNS = ("predicted", "Predicted Class")
+
+
+def probability_columns(classes: list[str], input_columns: list[str]) -> dict[str, str]:
+    """The output column of each class probability: the class name, unless that name is already taken.
+
+    Taken means an input column (the predictor returns every input column untouched) or one of the two prediction
+    columns. A class that collides is written as `<class>_probability` (then `_probability_2`, ...) so neither the
+    input value nor the score is lost; the built-in's `pd.concat` kept both under the same header, which a CSV reader
+    cannot tell apart. Classes that do not collide keep their name, so the usual output is unchanged.
+    """
+    taken = set(input_columns) | set(PREDICTION_COLUMNS)
+    columns = {name: name for name in classes if name not in taken}
+    taken |= set(columns)
+    for name in classes:
+        if name in columns:
+            continue
+        candidate, n = f"{name}_probability", 2
+        while candidate in taken:
+            candidate, n = f"{name}_probability_{n}", n + 1
+        columns[name] = candidate
+        taken.add(candidate)
+    return columns
+
+
+def build_rows(df: pd.DataFrame, preds: list[Any], classification: bool) -> list[dict[str, Any]]:
+    """One output row per input row: every input column (NaN as empty), then the prediction columns.
+
+    An input column that is itself named `predicted` or `Predicted Class` is replaced by the prediction, as in the
+    built-in (`df.assign(predicted=...)`); a class probability never replaces an input column (see `probability_columns`).
+    """
+    base_rows = df.astype(object).where(df.notna(), None).to_dict("records")
+    columns = probability_columns(list(preds[0]), list(df.columns)) if classification and preds else {}
+    rows: list[dict[str, Any]] = []
     for base, pred in zip(base_rows, preds):
         row = dict(base)
         if classification:
-            row.update(pred)
+            for name, probability in pred.items():
+                row[columns[name]] = probability
             row["Predicted Class"] = str(max(pred, key=pred.get))
             row["predicted"] = None
         else:
             row["predicted"] = pred
             row["Predicted Class"] = None
         rows.append(row)
-    eu.log(f"esmc-inference done: {len(rows)} predictions")
     return rows

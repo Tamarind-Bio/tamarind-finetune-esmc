@@ -17,7 +17,12 @@ A copy of ESM-C (`esmc-300m` or `esmc-600m`) adapted with LoRA (default) or full
 **Inputs.** `csvFile`: a CSV with a sequence column and a property column. `sequenceColumn` and `propertyColumn`: the
 column names (defaults `sequence` and `label`). Rows with an empty sequence or label are dropped, at least 2 rows must
 remain, and a regression label must be numeric. A `:` in a sequence is read as a chain break (`|`).
-Example:
+For `token-classification` every row must have exactly one integer label per residue; a row with a different number of
+labels, or a label that is not an integer, is rejected before training (the built-in tool accepted any count and silently
+padded or dropped labels). Labels are matched to the characters of the sequence in order, and a chain break is one position
+of its own: in a multi-chain row the labels after the `:` shift by one unless the row also carries a label for the `:`
+(which then trains the break token as that class). Rows with residue labels only are accepted, as in the built-in tool,
+but are shifted. Example:
 
 ```csv
 sequence,label
@@ -72,7 +77,9 @@ in the built-in tool, so the reported `val/*` numbers are optimistic. Runs are r
 * masked-LM: `predicted`, the mean negative log-likelihood of the sequence under one unmasked pass.
 
 `predicted` and `Predicted Class` are both declared columns, so every row carries both; the one that does not apply to the
-model's task is empty. Rows are returned for every non-empty sequence, one forward pass per sequence.
+model's task is empty. A class probability never replaces another column: a class named like an input column, or named
+`predicted` or `Predicted Class`, gets its probability in `<class>_probability`. An input column that is itself called
+`predicted` or `Predicted Class` is replaced by the prediction, as in the built-in tool. Rows are returned for every non-empty sequence, one forward pass per sequence.
 Known behaviour carried over: prediction truncates at 4,096 tokens while training truncates at `maxLength` (default 1,024).
 
 ## Differences from the built-in Tamarind tool
@@ -94,6 +101,14 @@ Known behaviour carried over: prediction truncates at 4,096 tokens while trainin
 * **Not carried over:** the built-in wrote `out/history.json` and `out/metrics.json` (unfiltered, so it could carry
   `NaN` and `eval_runtime`); the live series and the final summary replace them. The 6B backbone (not offered by the
   built-in form) is not in the image. Debug-only helper prints are dropped.
+* **Token-label counts are checked.** The built-in tool accepted any number of labels per row and padded or dropped the
+  difference without a message; here a row whose label count fits neither the residues nor the characters (see Inputs) stops
+  the run with an error naming the rows. Rows that fit train exactly as before.
+* **Validation keeps only the logits.** The sequence and token heads also return a hidden state per residue, which the
+  Trainer would hold for the whole validation set; it is dropped before caching, so a large validation set no longer fills
+  the GPU. The metrics see the same logits.
+* **Class probability columns.** The built-in wrote a probability column under the class name even when an input column had
+  that name (two columns with one header); here the probability is written as `<class>_probability` instead.
 * **Self-check.** The built-in re-loaded the saved model after training (regression only) and deleted it if the
   reload did not reproduce the predictions. The same check runs here; on failure the run exits 1 and the recorded
   checkpoints are deleted.

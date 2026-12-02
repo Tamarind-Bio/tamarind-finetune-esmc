@@ -89,6 +89,50 @@ def read_training_csv(path: str | os.PathLike[str], sequence_col: str, label_col
     return df
 
 
+def parse_token_labels(df: pd.DataFrame, sequence_col: str, label_col: str) -> pd.Series:
+    """Parse the per-residue labels of a token-classification table and check every row against its sequence.
+
+    The built-in (run_esmc.py:549-553, with the pad and truncate in `tokenize`, :586-592) accepted any label count: fewer
+    labels left the tail of the sequence unlabelled and extra labels were dropped, so a data-entry mistake trained on
+    wrong or missing supervision without a word. The count is checked here against the UNTRUNCATED sequence (`maxLength`
+    truncation happens later and is not an error).
+
+    A row fits with one label per character of the normalised sequence, or one per residue (the characters that are
+    not a chain break `|`); they are the same number for a single chain. The built-in aligns label i to token i in
+    both cases, so a multi-chain row with residue labels only shifts the labels after the chain break: that built-in
+    defect is kept (it would change what such a run trains on, see the README), and every row that fit before still does.
+    """
+    parsed: list[list[int]] = []
+    bad_values: list[str] = []
+    bad_counts: list[str] = []
+    for sequence, text in zip(df[sequence_col], df[label_col].astype(str)):
+        try:
+            labels = [int(x) for x in text.split(",")]
+        except ValueError:
+            bad_values.append(f"'{text[:40]}' for {sequence[:12]}...")
+            parsed.append([])
+            continue
+        n_chars = len(sequence)
+        n_residues = n_chars - sequence.count("|")
+        if len(labels) not in (n_chars, n_residues):
+            expected = f"{n_residues}" if n_residues == n_chars else f"{n_residues} ({n_chars} if each ':' has one)"
+            bad_counts.append(f"{sequence[:12]}... has {len(labels)} labels, expected {expected}")
+        parsed.append(labels)
+    if bad_values:
+        raise InputError(
+            f"Property column '{label_col}' must hold comma-separated integer labels for token-classification, but "
+            f"{len(bad_values)} of {len(df)} row(s) do not parse (e.g. {'; '.join(bad_values[:3])}). "
+            f"Fix or remove those rows and resubmit."
+        )
+    if bad_counts:
+        raise InputError(
+            f"Property column '{label_col}' must hold exactly one label per residue for token-classification, but "
+            f"{len(bad_counts)} of {len(df)} row(s) have the wrong number of labels (e.g. {'; '.join(bad_counts[:3])}). "
+            f"Fix or remove those rows and resubmit."
+        )
+    return pd.Series(parsed, index=df.index, dtype=object)
+
+
 # ----------------------------------------------------------------------------------------------- data preparation
 
 def prepare(
@@ -124,8 +168,8 @@ def prepare(
         num_labels = len(classes)
         eu.log(f"classification: {num_labels} classes -> {classes}")
     elif task_type == "token-classification":
-        # Assume label is per-token string like "0,1,0,1,...".
-        labels_lists = df[label_col].astype(str).map(lambda s: [int(x) for x in s.split(",")])
+        # Per-residue labels as a string like "0,1,0,1,...".
+        labels_lists = parse_token_labels(df, sequence_col, label_col)
         df["__label__"] = labels_lists
         num_labels = max(max(ls) for ls in labels_lists) + 1
     elif task_type == "regression":
@@ -278,6 +322,12 @@ def build_trainer(prep: Prepared, hp: dict[str, Any], callbacks: list[Any] | Non
             return {"accuracy": float(acc)}
         return {}
 
+    def keep_logits(logits, labels):
+        # The ESMC sequence and token heads return (logits, last_hidden_state), and the Trainer would cache BOTH for the
+        # whole validation set before compute_metrics runs: a [n, length, d_model] tensor per evaluation (about 2.3 MB
+        # per length-1024 example at 600M) that nothing reads. Keep the logits only; the metrics see the same values.
+        return logits[0] if isinstance(logits, (tuple, list)) else logits
+
     # Best-metric tracking: for MLM fall back to eval_loss (lower is better); regression = spearman,
     # classification/token-cls = accuracy.
     if task_type == "masked-lm":
@@ -329,6 +379,7 @@ def build_trainer(prep: Prepared, hp: dict[str, Any], callbacks: list[Any] | Non
         processing_class=tok,
         data_collator=data_collator,
         compute_metrics=compute_metrics if task_type != "masked-lm" else None,
+        preprocess_logits_for_metrics=keep_logits,
         callbacks=callbacks or None,
     )
     return trainer, tok, device
