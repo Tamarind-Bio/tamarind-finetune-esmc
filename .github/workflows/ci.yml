@@ -20,7 +20,7 @@ jobs:
           . .ci-venv/bin/activate
           uv pip install --index-strategy unsafe-best-match --extra-index-url https://download.pytorch.org/whl/cpu \
             torch==2.6.0 "numpy<2" scipy einops safetensors huggingface_hub tokenizers accelerate peft==0.19.1 \
-            "datasets<3" "pyarrow<20" scikit-learn pandas pytest
+            "datasets<3" pyarrow==18.1.0 scikit-learn pandas pytest
           uv pip install --constraint <(printf 'torch==2.6.0\nnumpy<2\n') \
             https://github.com/Tamarind-Bio/tamarind-cli/archive/23aa8b33d5e0af24c53518a4eb9739329696eecf.tar.gz \
             https://github.com/evolutionaryscale/transformers/archive/ef32577f55da19a4989cd7b22e004dc43a4998cb.tar.gz

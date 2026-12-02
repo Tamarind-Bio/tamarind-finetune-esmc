@@ -19,7 +19,7 @@ RUN uv pip install --no-cache torch==2.6.0 --index-url https://download.pytorch.
 # Numerical stack, peft (LoRA) and datasets/sklearn, pinned to what the built-in image resolved.
 RUN uv pip install --no-cache \
       "numpy<2" scipy einops safetensors huggingface_hub tokenizers accelerate peft==0.19.1 \
-      "datasets<3" scikit-learn pandas==3.0.3
+      "datasets<3" pyarrow==18.1.0 scikit-learn pandas==3.0.3
 
 # flash-attn after torch, no build isolation so it sees the pinned torch (fetches the prebuilt cu12/torch2.6 wheel).
 # STAYS AT 2.7.4.post1, as in the built-in image.
