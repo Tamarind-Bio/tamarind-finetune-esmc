@@ -86,7 +86,7 @@ def env(tmp_path, monkeypatch, tiny_hf):
     monkeypatch.setenv("gradientAccumulation", "1")
     monkeypatch.setenv("maxLength", "32")
     monkeypatch.setenv("loraRank", "2")
-    monkeypatch.setenv("baseModel", "esmc-300m")
+    monkeypatch.setenv("esmcModel", "esmc-300m")
     monkeypatch.setenv("sequenceColumn", "seq")
     monkeypatch.setenv("propertyColumn", "y")
     monkeypatch.chdir(ROOT)

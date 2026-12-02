@@ -7,7 +7,7 @@
   "homeDiskGi": 50,
   "inputs": [
     {
-      "name": "baseModel",
+      "name": "esmcModel",
       "type": "dropdown",
       "options": ["esmc-300m", "esmc-600m"],
       "default": "esmc-600m",

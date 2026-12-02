@@ -62,14 +62,14 @@ def main():
     torch.manual_seed(seed)
     np.random.seed(seed)
     eu.log(
-        f"esmc-finetune: size={eu.resolve_size(_setting('baseModel'))} task={task_type} mode={hp['trainingMode']} "
+        f"esmc-finetune: size={eu.resolve_size(_setting('esmcModel'))} task={task_type} mode={hp['trainingMode']} "
         f"epochs={hp['epochs']} lr={hp['learningRate']} batch={hp['batchSize']} "
         f"grad_accum={hp['gradientAccumulation']} seed={seed}"
     )
 
     prep = et.prepare(
         csv_path=_input_path("csvFile"),
-        base_model=_setting("baseModel"),
+        base_model=_setting("esmcModel"),
         task_type=task_type,
         training_mode=str(hp["trainingMode"]),
         sequence_col=sequence_col,
