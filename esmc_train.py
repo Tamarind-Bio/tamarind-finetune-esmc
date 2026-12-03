@@ -313,11 +313,44 @@ def total_optimizer_steps(n_train: int, batch_size: int, grad_accum: int, epochs
     return per_epoch * max(1, epochs)
 
 
+def make_mlm_collator(tok):
+    """The built-in's masked-LM collator (15% dynamic masking, run_esmc.py:643-644) plus one guarantee: a batch never ends
+    up with no masked token.
+
+    The stock collator masks each token independently, so a batch can come out with every label -100 (a batch of two
+    8-residue rows 8% of the time, two 1-residue rows 72%); the loss over it is NaN (measured), the Trainer averages the
+    evaluation losses and `eval_loss` / `val/score` vanish for that epoch. When that happens ONE random eligible token of
+    the batch is masked (replaced by the mask token, label = the original token). A batch that already has a masked token
+    is returned untouched, so a run on realistic sequences trains exactly as the built-in does.
+    """
+    from transformers import DataCollatorForLanguageModeling
+
+    class AtLeastOneMaskCollator(DataCollatorForLanguageModeling):
+        def torch_call(self, examples):
+            batch = super().torch_call(examples)
+            labels = batch["labels"]
+            if bool((labels != -100).any()):
+                return batch
+            input_ids = batch["input_ids"]
+            special = torch.tensor(
+                [self.tokenizer.get_special_tokens_mask(row, already_has_special_tokens=True) for row in input_ids.tolist()],
+                dtype=torch.bool,
+            )
+            eligible = (~special).nonzero()
+            if len(eligible) == 0:  # nothing but special tokens: no residue to mask
+                return batch
+            row, col = eligible[torch.randint(len(eligible), (1,)).item()].tolist()
+            labels[row, col] = input_ids[row, col]
+            input_ids[row, col] = self.tokenizer.convert_tokens_to_ids(self.tokenizer.mask_token)
+            return batch
+
+    return AtLeastOneMaskCollator(tok, mlm=True, mlm_probability=0.15)
+
+
 def build_trainer(prep: Prepared, hp: dict[str, Any], callbacks: list[Any] | None = None):
     """run_finetune lines 566-693: model, dropout, LoRA, tokenised datasets, TrainingArguments, Trainer."""
     from datasets import Dataset
     from transformers import (
-        DataCollatorForLanguageModeling,
         DataCollatorForTokenClassification,
         DataCollatorWithPadding,
         Trainer,
@@ -417,7 +450,7 @@ def build_trainer(prep: Prepared, hp: dict[str, Any], callbacks: list[Any] | Non
         metric_for_best, greater_is_better = "accuracy", True
 
     if task_type == "masked-lm":
-        data_collator = DataCollatorForLanguageModeling(tok, mlm=True, mlm_probability=0.15)
+        data_collator = make_mlm_collator(tok)
     elif task_type == "token-classification":
         # DataCollatorWithPadding pads input_ids/attention_mask but NOT labels: mixed-length batches then fail
         # tensorization. ForTokenClassification pads `labels` with -100 so loss correctly masks padding/special tokens.

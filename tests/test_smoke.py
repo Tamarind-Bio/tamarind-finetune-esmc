@@ -368,6 +368,42 @@ def test_token_split_must_leave_a_supervised_residue_in_both_parts(env, part):
     et.build_trainer(et.prepare(csv_path=_token_csv(env / "ok.csv", TOKEN_ROWS), **kwargs), HP)
 
 
+@pytest.mark.parametrize("sequences", [["A", "C"], ["ACDEFGHI", "KLMNPQRS"]], ids=["two 1-residue rows", "two 8-residue rows"])
+def test_a_masked_lm_batch_always_has_a_masked_token_and_is_otherwise_the_built_ins(env, sequences):
+    """review round 4: the built-in's collator masks each token with probability 0.15, so a batch of short rows often has no
+    masked token and a NaN loss (measured), which drops eval_loss and val/score for that epoch. The Trainer's own collator now
+    masks one token in such a batch and leaves every other batch exactly as the stock collator made it."""
+    import torch
+    from transformers import DataCollatorForLanguageModeling
+
+    import esmc_train as et
+
+    csv_path = env / "mlm.csv"
+    _write_csv(csv_path, "masked-lm")
+    prep = et.prepare(csv_path=csv_path, base_model="esmc-300m", task_type="masked-lm", training_mode="LoRA",
+                      sequence_col="seq", label_col="y", seed=42, hp=HP)
+    trainer, tok, _device = et.build_trainer(prep, HP)
+    stock = DataCollatorForLanguageModeling(tok, mlm=True, mlm_probability=0.15)
+    examples = [tok(seq) for seq in sequences]
+    mask_id = tok.convert_tokens_to_ids(tok.mask_token)
+    forced = 0
+    for draw in range(200):
+        torch.manual_seed(draw)
+        before = stock([dict(e) for e in examples])
+        torch.manual_seed(draw)
+        after = trainer.data_collator([dict(e) for e in examples])
+        if (before["labels"] != -100).any():
+            assert torch.equal(before["input_ids"], after["input_ids"]) and torch.equal(before["labels"], after["labels"])
+            continue
+        forced += 1
+        picked = (after["labels"] != -100).nonzero()
+        assert len(picked) == 1, "an empty batch must get exactly one masked token"
+        row, col = picked[0].tolist()
+        assert after["input_ids"][row, col] == mask_id and after["labels"][row, col] == before["input_ids"][row, col]
+        assert not tok.get_special_tokens_mask(before["input_ids"][row].tolist(), already_has_special_tokens=True)[col]
+    assert forced, "no batch came out empty, so this draw proves nothing"
+
+
 @pytest.mark.parametrize(
     "kind, prediction, classification, per_residue",
     [

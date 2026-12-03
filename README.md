@@ -131,6 +131,10 @@ Known behaviour carried over: prediction truncates at 4,096 tokens while trainin
 * **Split with no labelled residue.** A token-classification run whose seeded 80/20 split leaves one part without a single
   labelled residue (only possible with `-100` labels or labels beyond `maxLength`) stops with an error before training; the
   built-in trained on a NaN loss or scored a NaN accuracy.
+* **Masked-LM batches always have a masked token.** The built-in's collator masks each token with probability 0.15, so a
+  batch of short sequences can come out with nothing masked (8% of batches of two 8-residue rows, 72% of two 1-residue
+  rows); the loss over it is NaN, which drops `val/loss` and `val/score` for that epoch. Here such a batch gets one random
+  residue masked; every batch that already has a masked token is exactly the built-in's.
 * **Class probability columns.** The built-in wrote a probability column under the class name even when an input column had
   that name (two columns with one header); here the probability is written as `<class>_probability` instead.
 * **Self-check.** The built-in re-loaded the saved model after training (regression only) and deleted it if the
