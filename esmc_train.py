@@ -175,6 +175,30 @@ def check_regression_validation(val_labels: pd.Series, *, n_rows: int, seed: int
         )
 
 
+def require_supervised_tokens(partitions: dict[str, Any], *, seed: int, max_length: int) -> None:
+    """Reject a token-classification split in which a partition has no supervised residue.
+
+    `partitions` maps a name ("training", "validation") to its tokenised label rows (specials, padding, ignored labels
+    and everything past `maxLength` are -100). A training partition without one gives a NaN loss in every batch and a
+    validation partition without one gives an accuracy over an empty mask (NaN), so no epoch can be scored. -100 is
+    accepted in the input (the built-in does too), which makes this reachable: the seeded 80/20 split can send every
+    labelled residue to one side. Checked on the tokenised rows, so truncation is counted exactly.
+    """
+    reasons = {"training": "its loss is NaN", "validation": "its accuracy is undefined, so no epoch can be scored"}
+    empty = [
+        name for name, rows in partitions.items()
+        if not any(label != IGNORE_LABEL for row in rows for label in row)
+    ]
+    if empty:
+        raise InputError(
+            "Token-classification needs a residue with a class label in both parts of the seeded 80/20 split (seed "
+            f"{seed}), but {' and '.join(f'the {name} part' for name in empty)} "
+            f"{'has' if len(empty) == 1 else 'have'} none: every label in it is {IGNORE_LABEL} or lies beyond "
+            f"maxLength {max_length}, so " + " and ".join(reasons[name] for name in empty) + ". Label more "
+            "residues, raise maxLength, or change the seed."
+        )
+
+
 # ----------------------------------------------------------------------------------------------- data preparation
 
 def prepare(
@@ -350,6 +374,11 @@ def build_trainer(prep: Prepared, hp: dict[str, Any], callbacks: list[Any] | Non
     val_ds = Dataset.from_pandas(val_df).map(
         tokenize, batched=True, remove_columns=[c for c in val_df.columns if c != "__label__"]
     )
+
+    if task_type == "token-classification":
+        require_supervised_tokens(
+            {"training": train_ds["labels"], "validation": val_ds["labels"]}, seed=seed, max_length=max_length
+        )
 
     def compute_metrics(eval_pred):
         from scipy.stats import spearmanr

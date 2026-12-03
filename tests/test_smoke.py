@@ -190,7 +190,9 @@ def test_token_classification_lora(env, monkeypatch):
     registered = _registered(run_dir)
     rows = _predict(registered, env / "train_token-classification.csv", env / "p.csv")
     first = rows[0]
-    assert len(first["predicted"].split(",")) == len(first["seq"])  # one label per residue
+    # one label per residue, in the declared STRING column; the numeric `predicted` stays empty (review round 3)
+    assert len(first["Predicted Class"].split(",")) == len(first["seq"])
+    assert all(r["predicted"] == "" for r in rows)
 
 
 def test_masked_lm_lora_ranks_on_negative_loss(env, monkeypatch):
@@ -340,6 +342,52 @@ def test_a_run_that_cannot_train_or_be_scored_is_rejected(env, task, rows, error
     else:
         with pytest.raises(et.InputError, match=error):
             _prepare(csv_path, task)
+
+
+TOKEN_ROWS = [("ACDEFGH", "0,1,0,1,0,1,0"), ("KLMNPQR", "1,1,0,0,1,0,1"), ("STVWYAC", "0,0,0,1,1,1,0"),
+              ("DEFGHIK", "2,1,0,1,2,1,0"), ("LMNPQRS", "0,2,0,1,1,0,2")]
+
+
+@pytest.mark.parametrize("part", ["validation", "training"])
+def test_token_split_must_leave_a_supervised_residue_in_both_parts(env, part):
+    """review round 3: -100 is accepted in the input, so the seeded 80/20 split can send every labelled residue to one side.
+    An all-ignored training part has a NaN loss (measured: torch gives nan), an all-ignored validation part a NaN accuracy."""
+    import esmc_train as et
+
+    kwargs = {"base_model": "esmc-300m", "task_type": "token-classification", "training_mode": "LoRA",
+              "sequence_col": "seq", "label_col": "y", "seed": 42, "hp": HP}
+    # which rows the split sends to validation (it depends on the row count and the seed only)
+    val_rows = set(et.prepare(csv_path=_token_csv(env / "split.csv", TOKEN_ROWS), **kwargs).val_df.index)
+    assert len(val_rows) == 1
+    masked = [(seq, ",".join(["-100"] * len(seq))) if (i in val_rows) == (part == "validation") else (seq, labels)
+              for i, (seq, labels) in enumerate(TOKEN_ROWS)]
+    prep = et.prepare(csv_path=_token_csv(env / "masked.csv", masked), **kwargs)  # the whole-set check passes
+    with pytest.raises(et.InputError, match=f"the {part} part has none"):
+        et.build_trainer(prep, HP)
+    # control: labels on both sides build a trainer
+    et.build_trainer(et.prepare(csv_path=_token_csv(env / "ok.csv", TOKEN_ROWS), **kwargs), HP)
+
+
+@pytest.mark.parametrize(
+    "kind, prediction, classification, per_residue",
+    [
+        pytest.param("regression", 0.5, False, False, id="regression"),
+        pytest.param("masked-lm", 1.25, False, False, id="masked-lm"),
+        pytest.param("classification", {"a": 0.3, "b": 0.7}, True, False, id="classification"),
+        pytest.param("token-classification", "0,1,2", False, True, id="token-classification"),
+    ],
+)
+def test_prediction_columns_hold_their_declared_types(kind, prediction, classification, per_residue):
+    """review round 3: the predictor declares `predicted` a number and `Predicted Class` a string (train.py outputs=...), and a
+    pipeline reads the declared type. Token labels ("0,1,2") cannot be parsed as a number, so they go in the string column."""
+    import pandas as pd
+
+    import esmc_predict as ep
+
+    [row] = ep.build_rows(pd.DataFrame({"seq": ["ACD"]}), [prediction], classification, per_residue)
+    assert row["predicted"] is None or isinstance(row["predicted"], float), f"{kind}: {row['predicted']!r} is not a number"
+    assert row["Predicted Class"] is None or isinstance(row["Predicted Class"], str)
+    assert (row["predicted"] is None) != (row["Predicted Class"] is None), "exactly one of the two columns carries the prediction"
 
 
 @pytest.mark.parametrize(

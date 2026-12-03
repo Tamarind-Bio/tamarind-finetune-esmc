@@ -176,9 +176,10 @@ def main():
     outputs={"predicted": "number", "Predicted Class": "string"},
 )
 class EsmcPredictor:
-    """Serves a model trained by this tool. `predicted` is a regression value, a pseudo-perplexity (masked-lm) or, for
-    token classification, comma-joined label ids; classification models return one probability column per class plus
-    `Predicted Class`. The column that does not apply to the model's task is empty."""
+    """Serves a model trained by this tool. `predicted` (a number) is a regression value or a pseudo-perplexity
+    (masked-lm); classification models return one probability column per class plus `Predicted Class` (a string), and
+    token classification returns its comma-joined per-residue label ids in `Predicted Class` too. The column that does
+    not apply to the model's task is empty."""
 
     def load(self, artifact_dir):
         import esmc_predict

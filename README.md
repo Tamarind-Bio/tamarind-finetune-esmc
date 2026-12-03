@@ -22,7 +22,9 @@ with a Spearman correlation, so it needs at least 6 rows and that split must hol
 For `token-classification` every row must have exactly one integer label per residue; a row with a different number of
 labels, or a label that is not an integer, is rejected before training (the built-in tool accepted any count and silently
 padded or dropped labels). A label is a class id of 0 or higher; `-100` (the Trainer's ignore index) leaves that residue
-out of training and accuracy, as in the built-in tool, and any other negative number is rejected. Labels are matched to the
+out of training and accuracy, as in the built-in tool, and any other negative number is rejected. Both parts of the 80/20
+split must keep at least one residue with a class label (after `maxLength` truncation), or the run stops before training: an
+all-ignored part has a NaN loss or accuracy. Labels are matched to the
 characters of the sequence in order, and a chain break is one position of its own: in a multi-chain row the labels after
 the `:` shift by one unless the row also carries a label for the `:` (which then trains the break token as that class).
 Rows with residue labels only are accepted, as in the built-in tool, but are shifted. Example:
@@ -69,6 +71,10 @@ built-in form had none.
 **No test split and no held-out score.** The 20% validation split picks the epoch and also reports the score, exactly as
 in the built-in tool, so the reported `val/*` numbers are optimistic. Runs are ranked on the validation score.
 
+**The split is a plain random 80/20, not stratified** (the built-in's `train_test_split` with the seed). In a classification
+set with a rare class, all of its rows can land in validation (the head never sees it in training) or none can (the accuracy
+never tests it); with few rows of a class, check both parts in the recorded datasets or try another `seed`.
+
 ## Serving the model
 
 `@tm.predictor` (L40S, 24Gi), models trained by this tool only. Inputs: `csvFile` (a CSV with a sequence column) and
@@ -76,11 +82,12 @@ in the built-in tool, so the reported `val/*` numbers are optimistic. Runs are r
 
 * regression: `predicted`, the raw model output;
 * classification: one probability column per class plus `Predicted Class`;
-* token classification: `predicted`, comma-joined label ids per residue;
+* token classification: `Predicted Class`, comma-joined label ids per residue (a string, so it is not in the numeric
+  `predicted` column; the built-in wrote it to `predicted`);
 * masked-LM: `predicted`, the mean negative log-likelihood of the sequence under one unmasked pass.
 
-`predicted` and `Predicted Class` are both declared columns, so every row carries both; the one that does not apply to the
-model's task is empty. A class probability never replaces another column: a class named like an input column, or named
+`predicted` (declared a number) and `Predicted Class` (declared a string) are both declared columns, so every row carries
+both; the one that does not apply to the model's task is empty. A class probability never replaces another column: a class named like an input column, or named
 `predicted` or `Predicted Class`, gets its probability in `<class>_probability`. An input column that is itself called
 `predicted` or `Predicted Class` is replaced by the prediction, as in the built-in tool. Rows are returned for every non-empty sequence, one forward pass per sequence.
 The sequence column of the output holds the normalised sequence (a `:` chain break comes back as `|`), as in the built-in
@@ -118,6 +125,12 @@ Known behaviour carried over: prediction truncates at 4,096 tokens while trainin
 * **Validation keeps only the logits.** The sequence and token heads also return a hidden state per residue, which the
   Trainer would hold for the whole validation set; it is dropped before caching, so a large validation set no longer fills
   the GPU. The metrics see the same logits.
+* **Token labels are a string column.** The predictor declares `predicted` a number, which pipelines read as a score, so
+  the per-residue label ids of a token-classification model (`0,1,2,...`) go in the declared string column `Predicted Class`
+  instead of `predicted` (where the built-in wrote them).
+* **Split with no labelled residue.** A token-classification run whose seeded 80/20 split leaves one part without a single
+  labelled residue (only possible with `-100` labels or labels beyond `maxLength`) stops with an error before training; the
+  built-in trained on a NaN loss or scored a NaN accuracy.
 * **Class probability columns.** The built-in wrote a probability column under the class name even when an input column had
   that name (two columns with one header); here the probability is written as `<class>_probability` instead.
 * **Self-check.** The built-in re-loaded the saved model after training (regression only) and deleted it if the

@@ -88,11 +88,13 @@ def predict_table(ld: Loaded, df: pd.DataFrame, sequence_col: str) -> list[dict[
 
       regression               predicted (float; the model's raw output)
       classification           one probability column per class (named from classes.json, else class_i) + Predicted Class
-      token-classification     predicted = comma-joined integer label ids per residue
+      token-classification     Predicted Class = comma-joined integer label ids per residue (a string, so not in the
+                               numeric `predicted` column; the built-in wrote it to `predicted`)
       masked-lm                predicted = mean negative log-likelihood of the input under one unmasked forward pass
 
-    `predicted` and `Predicted Class` are both declared by the predictor, so a row carries both keys; the one that does
-    not apply to the model's task is None (an empty cell).
+    `predicted` (declared a number) and `Predicted Class` (declared a string) are both declared by the predictor, so a
+    row carries both keys; the one that does not apply to the model's task is None (an empty cell). Every value in a
+    column therefore matches its declared type.
     """
     preds: list[Any] = []
     with torch.no_grad():
@@ -123,7 +125,7 @@ def predict_table(ld: Loaded, df: pd.DataFrame, sequence_col: str) -> list[dict[
                 preds.append(float(nll))
 
     classification = ld.arch == "ESMCForSequenceClassification" and ld.num_labels > 1
-    rows = build_rows(df, preds, classification)
+    rows = build_rows(df, preds, classification, per_residue=ld.arch == "ESMCForTokenClassification")
     eu.log(f"esmc-inference done: {len(rows)} predictions")
     return rows
 
@@ -153,8 +155,13 @@ def probability_columns(classes: list[str], input_columns: list[str]) -> dict[st
     return columns
 
 
-def build_rows(df: pd.DataFrame, preds: list[Any], classification: bool) -> list[dict[str, Any]]:
+def build_rows(
+    df: pd.DataFrame, preds: list[Any], classification: bool, per_residue: bool = False
+) -> list[dict[str, Any]]:
     """One output row per input row: every input column (NaN as empty), then the prediction columns.
+
+    `per_residue` is a token-classification model: its prediction is a string of label ids, so it goes in the string
+    column `Predicted Class` and `predicted` (declared a number) stays empty.
 
     An input column that is itself named `predicted` or `Predicted Class` is replaced by the prediction, as in the
     built-in (`df.assign(predicted=...)`); a class probability never replaces an input column (see `probability_columns`).
@@ -169,6 +176,9 @@ def build_rows(df: pd.DataFrame, preds: list[Any], classification: bool) -> list
                 row[columns[name]] = probability
             row["Predicted Class"] = str(max(pred, key=pred.get))
             row["predicted"] = None
+        elif per_residue:
+            row["predicted"] = None
+            row["Predicted Class"] = pred
         else:
             row["predicted"] = pred
             row["Predicted Class"] = None
