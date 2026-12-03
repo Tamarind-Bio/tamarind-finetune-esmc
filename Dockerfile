@@ -7,8 +7,12 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends python3 python3-pip ca-certificates curl \
     && rm -rf /var/lib/apt/lists/*
 
-# Python 3.12, as the built-in ESMC image. uv provisions it (public python-build-standalone) into a venv.
-RUN pip install --no-cache-dir uv==0.10.8 && uv venv --python 3.12 /opt/venv
+# Python 3.12, as the built-in ESMC image. uv provisions it (public python-build-standalone) into a venv. uv installs the interpreter
+# under the build user's home (/root/.local/share/uv/python) by default and the venv's bin/python is a symlink into it; the platform runs
+# the tool as uid 1000, which cannot traverse /root, so `python` was "command not found" (staging job log, exit 127). Install the
+# interpreter outside /root and make it world-readable.
+ENV UV_PYTHON_INSTALL_DIR=/opt/uv-python
+RUN pip install --no-cache-dir uv==0.10.8 && uv venv --python 3.12 /opt/venv && chmod -R a+rX /opt/uv-python /opt/venv
 ENV VIRTUAL_ENV=/opt/venv PATH=/opt/venv/bin:${PATH}
 # The built-in image forces GNU threading: an MKL-linked numpy plus a libgomp-linked dependency abort under INTEL.
 ENV MKL_THREADING_LAYER=GNU
