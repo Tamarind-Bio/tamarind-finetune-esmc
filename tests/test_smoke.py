@@ -145,7 +145,13 @@ def _hf_root(_registered_dir: Path) -> Path:
 
 
 def test_regression_lora_end_to_end(env, monkeypatch):
+    import train as train_module
+
+    pruned = []  # review round 5: the Trainer runs the superseded-checkpoint cleanup after every evaluation
+    original = train_module.NewestCheckpointOnly.discard_superseded
+    monkeypatch.setattr(train_module.NewestCheckpointOnly, "discard_superseded", lambda self: (pruned.append(1), original(self))[1])
     run_dir = _train(env, monkeypatch, "regression")
+    assert len(pruned) == 2, "the cleanup callback is not wired into the Trainer (epochs=2: one call per evaluation)"
     out = _conformance(run_dir, "adapter_model.safetensors", "adapter_config.json", "esmc_adapter_meta.json", "config.json")
     assert out.returncode == 0, out.stdout + out.stderr
 
@@ -159,6 +165,7 @@ def test_regression_lora_end_to_end(env, monkeypatch):
     assert roles == {"train", "validation"}
 
     registered = _registered(run_dir)
+    assert [p.name for p in (run_dir / "checkpoints").iterdir()] == [registered.name]  # only the registered one is on disk
     sidecar = json.loads((registered / "tamarind_sidecar.json").read_text())
     assert sidecar["task_type"] == "regression" and sidecar["size"] == "300m"
     assert (registered / "tokenizer_config.json").exists() or (registered / "special_tokens_map.json").exists()
@@ -342,6 +349,57 @@ def test_a_run_that_cannot_train_or_be_scored_is_rejected(env, task, rows, error
     else:
         with pytest.raises(et.InputError, match=error):
             _prepare(csv_path, task)
+
+
+def test_only_the_newest_improving_checkpoint_stays_on_disk(env):
+    """review round 5: every improving epoch writes a complete model (about 2.4 GB for a Full 600M run). The SDK's own tidy-up keeps the
+    previous directory beside the new one (measured here: two directories after the second improving epoch without the keeper), so
+    the keeper deletes what a fully recorded checkpoint supersedes: after two improving epochs exactly one directory is
+    registrable, the better one; a worse epoch changes nothing; a save that fails leaves the previous one in place."""
+    from types import SimpleNamespace
+
+    import tm_track
+    import train
+
+    run = env / "run"
+    keeper = train.NewestCheckpointOnly()
+    fail = {"on": False}
+
+    def save_fn(_model, _tokenizer, path):
+        (path / "model.safetensors").write_bytes(b"weights")
+        if fail["on"]:
+            raise OSError("no space left on device")
+
+    callback = tm_track.hf_callback(objective=("val/score", "max"), save_fn=keeper.wrap(save_fn), sidecar={"tool": "esmc-finetune"})
+    prune = train.prune_callback(keeper)
+    state = SimpleNamespace(global_step=0)
+
+    def evaluate(step, score):
+        state.global_step = step
+        metrics = {"eval_score": score}
+        callback.on_evaluate(None, state, None, metrics=metrics, model=None, processing_class=None)
+        prune.on_evaluate(None, state, None, metrics=metrics)
+
+    def on_disk():
+        return sorted(p.name for p in (run / "checkpoints").iterdir() if any(p.iterdir()))
+
+    evaluate(10, 0.1)
+    assert on_disk() == ["step-00000010"]
+    evaluate(20, 0.5)
+    assert on_disk() == ["step-00000020"], "the superseded checkpoint is still on disk"
+    evaluate(30, 0.4)  # worse: no checkpoint, nothing changes
+    assert on_disk() == ["step-00000020"]
+    fail["on"] = True
+    with pytest.raises(OSError):
+        evaluate(40, 0.9)  # the better epoch's save fails: the last good checkpoint stays, the half-written one goes
+    assert on_disk() == ["step-00000020"]
+    fail["on"] = False
+    evaluate(50, 0.95)
+    assert on_disk() == ["step-00000050"]
+    records = [json.loads(line) for line in (run / "checkpoints.jsonl").read_text().splitlines() if line.strip()]
+    chosen = _load_checker().chosen_checkpoint(records, ("val/score", "max"), run)
+    assert Path(chosen[0]).name == "step-00000050" and (Path(chosen[0]) / "model.safetensors").is_file()
+    assert (Path(chosen[0]) / "tamarind_sidecar.json").is_file()
 
 
 TOKEN_ROWS = [("ACDEFGH", "0,1,0,1,0,1,0"), ("KLMNPQR", "1,1,0,0,1,0,1"), ("STVWYAC", "0,0,0,1,1,1,0"),

@@ -19,6 +19,49 @@ import tamarind as tm
 import tm_track
 
 
+class NewestCheckpointOnly:
+    """Keeps only the newest improving checkpoint directory on disk.
+
+    Every improving epoch writes a complete model (about 2.4 GB for a Full 600M run) into its own directory through
+    tm.checkpoint, and the SDK's own tidy-up leaves the previous one beside the new one (it must, while the new save may still
+    fail). A checkpoint that has been fully recorded beats every earlier one on the objective, so the earlier ones are only
+    disk: `discard_superseded` deletes them once the new one is complete, and never the one just written.
+    """
+
+    def __init__(self) -> None:
+        self._written: list[Path] = []
+
+    def wrap(self, save_fn):
+        """A save_fn that remembers the directory once the model has been written into it."""
+
+        def save(model, tokenizer, path) -> None:
+            try:
+                save_fn(model, tokenizer, path)
+            except BaseException:
+                # tm.checkpoint recorded this directory before the write began: half a model would win on the objective.
+                shutil.rmtree(path, ignore_errors=True)
+                raise
+            self._written.append(Path(path))
+
+        return save
+
+    def discard_superseded(self) -> None:
+        while len(self._written) > 1:
+            shutil.rmtree(self._written.pop(0), ignore_errors=True)
+
+
+def prune_callback(keeper: NewestCheckpointOnly):
+    """A Trainer callback that runs AFTER tm_track's (callbacks run in the order they are passed), i.e. after the checkpoint,
+    its sidecar and its file check are all done, and then deletes what that checkpoint superseded."""
+    from transformers import TrainerCallback
+
+    class PruneCallback(TrainerCallback):
+        def on_evaluate(self, args, state, control, **kwargs):
+            keeper.discard_superseded()
+
+    return PruneCallback()
+
+
 @tm.training_run(
     gpu="L40S",
     memory="24Gi",
@@ -98,6 +141,9 @@ def main():
                 metrics["eval_score"] = score
                 best.update({"val/score": score}, state.global_step)
 
+    keeper = NewestCheckpointOnly()
+
+    @keeper.wrap
     def save_fn(model, tokenizer, path: Path) -> None:
         et.save_artifact(model, tokenizer or tok, path, prep)
 
@@ -124,8 +170,9 @@ def main():
         stride=tm_track.Stride(total_steps=total_steps, max_points=2000),
     )
     score_callback = ScoreCallback()
+    prune = prune_callback(keeper)
 
-    trainer, tok, device = et.build_trainer(prep, hp, callbacks=[score_callback, tm_callback])
+    trainer, tok, device = et.build_trainer(prep, hp, callbacks=[score_callback, tm_callback, prune])
     trainer.train()
 
     # The Trainer has reloaded the best epoch (`load_best_model_at_end`). Re-evaluate it, as the built-in did for
@@ -133,6 +180,7 @@ def main():
     # at the last step, and might record another checkpoint.
     trainer.remove_callback(score_callback)
     trainer.remove_callback(tm_callback)
+    trainer.remove_callback(prune)
     final = et.to_val_metrics(task_type, trainer.evaluate())
 
     # Save/reload self-check of the best model, through the loader the predictor uses (regression runs only).
