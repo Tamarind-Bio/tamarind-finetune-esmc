@@ -101,7 +101,9 @@ Known behaviour carried over: prediction truncates at 4,096 tokens while trainin
 * **Best epoch ships.** The built-in shipped the best epoch too (`load_best_model_at_end`); the difference is that the
   model is now saved through `tm.checkpoint` at every improving epoch, and the platform registers the best by `val/score`.
   A Full finetune of 600M writes about 2.4 GB per improving checkpoint (LoRA: a few MB); once a checkpoint is fully recorded
-  the one it supersedes is deleted, so one checkpoint directory is on disk (two while the next is being written).
+  the one it supersedes is deleted, so one checkpoint directory is on disk (two while the next is being written). Only a
+  scored epoch supersedes: an epoch with no `val/score` (a regression epoch with constant predictions has no Spearman) is
+  still checkpointed so the run always has one, but the scored best stays on disk beside it.
 * **Conversion of the base weights moved to image build.** The built-in converted the public `.pth` to Hugging Face
   safetensors on first use at run time into a cache under `/home/ubuntu`; here it happens once in the Dockerfile
   (`docker/convert_esmc.py`), under `/opt/esmc/hf`.

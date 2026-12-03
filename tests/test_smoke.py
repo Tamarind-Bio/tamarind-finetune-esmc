@@ -376,7 +376,7 @@ def test_only_the_newest_improving_checkpoint_stays_on_disk(env):
 
     def evaluate(step, score):
         state.global_step = step
-        metrics = {"eval_score": score}
+        metrics = {"eval_score": score} if score is not None else {"eval_loss": 1.0}  # None: no objective this epoch
         callback.on_evaluate(None, state, None, metrics=metrics, model=None, processing_class=None)
         prune.on_evaluate(None, state, None, metrics=metrics)
 
@@ -400,9 +400,17 @@ def test_only_the_newest_improving_checkpoint_stays_on_disk(env):
     chosen = _load_checker().chosen_checkpoint(records, ("val/score", "max"), run)
     assert Path(chosen[0]).name == "step-00000050" and (Path(chosen[0]) / "model.safetensors").is_file()
     assert (Path(chosen[0]) / "tamarind_sidecar.json").is_file()
+    # review round 7: an evaluation with no score (a constant-prediction regression epoch has no Spearman) is still checkpointed
+    # so a run always has one, but it supersedes nothing: the scored best stays until a better scored epoch is complete.
+    evaluate(60, None)
+    assert on_disk() == ["step-00000050", "step-00000060"], "an unscored checkpoint deleted the scored best"
+    records = [json.loads(line) for line in (run / "checkpoints.jsonl").read_text().splitlines() if line.strip()]
+    assert Path(_load_checker().chosen_checkpoint(records, ("val/score", "max"), run)[0]).name == "step-00000050"
+    evaluate(70, 0.99)
+    assert on_disk() == ["step-00000070"]
 
 
-TOKEN_ROWS = [("ACDEFGH", "0,1,0,1,0,1,0"), ("KLMNPQR", "1,1,0,0,1,0,1"), ("STVWYAC", "0,0,0,1,1,1,0"),
+TOKEN_ROWS =[("ACDEFGH", "0,1,0,1,0,1,0"), ("KLMNPQR", "1,1,0,0,1,0,1"), ("STVWYAC", "0,0,0,1,1,1,0"),
               ("DEFGHIK", "2,1,0,1,2,1,0"), ("LMNPQRS", "0,2,0,1,1,0,2")]
 
 

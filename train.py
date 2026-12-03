@@ -10,6 +10,7 @@ decorators (the platform reads them without importing the file, so every argumen
 
 from __future__ import annotations
 
+import math
 import os
 import shutil
 from pathlib import Path
@@ -56,8 +57,13 @@ def prune_callback(keeper: NewestCheckpointOnly):
     from transformers import TrainerCallback
 
     class PruneCallback(TrainerCallback):
-        def on_evaluate(self, args, state, control, **kwargs):
-            keeper.discard_superseded()
+        def on_evaluate(self, args, state, control, metrics=None, **kwargs):
+            # tm_track checkpoints an evaluation that carries no objective (a constant-prediction regression epoch has no
+            # Spearman) so a run always has one. That checkpoint beats nothing: only a SCORED, saved checkpoint supersedes
+            # the earlier ones, and the scored best stays on disk until a better scored one is complete.
+            score = (metrics or {}).get("eval_score")
+            if isinstance(score, (int, float)) and math.isfinite(score):
+                keeper.discard_superseded()
 
     return PruneCallback()
 
