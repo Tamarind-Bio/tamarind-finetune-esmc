@@ -109,8 +109,13 @@ Known behaviour carried over: prediction truncates at 4,096 tokens while trainin
   (`docker/convert_esmc.py`), under `/opt/esmc/hf`.
 * **Public sources.** The model code is the `transformers` commit `ef32577f55da19a4989cd7b22e004dc43a4998cb` from the
   public `evolutionaryscale/transformers` repository (the built-in image installs the same commit from
-  `Biohub/transformers`, which now returns 404), plus the same `inputs_embeds` patch. flash-attn 2.7.4.post1, torch 2.6.0,
-  peft 0.19.1 as in the built-in image.
+  `Biohub/transformers`, which now returns 404), plus the same `inputs_embeds` patch. flash-attn 2.7.4.post1 and peft 0.19.1
+  are the built-in image's versions.
+* **torch is not the built-in image's.** This image has torch 2.6.0 (cu124) and no `transformer_engine`. The deployed built-in
+  image (`esmc:2.2.1-sm120-rc1`, the tag `tamarind-t2-platform` pins for `esmc-finetune`) has torch 2.11.0 (cu130), esm 3.4.0
+  and `transformer_engine` 2.15.0; the built-in finetune pins the pure-PyTorch backbone, so `transformer_engine` is not what
+  trains there. The two tools are therefore not guaranteed to give identical numbers for the same data and seed, and the
+  torch version is one of the differences that has not been ruled out as the reason.
 * **Memory and time.** 24Gi and L40S as before; `timeout_hours` is 16, the platform's default cap for the built-in tool.
   There is no epoch cap (the built-in had none).
 * **Not carried over:** the built-in wrote `out/history.json` and `out/metrics.json` (unfiltered, so it could carry
