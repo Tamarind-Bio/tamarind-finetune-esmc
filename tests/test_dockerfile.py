@@ -4,9 +4,9 @@ must keep doing; the build gate itself (a RUN in the Dockerfile) is what runs ag
 The failure they guard (staging, 2026-12-03, EKS g6e.2xlarge, both esmcModel values):
     FileNotFoundError: No such file or directory: /opt/esmc/hf/300m-mlm/model.safetensors
 The file was there. `safetensors.save_file` writes it 0600 and the converter runs as root, so the file is owned by root
-and unreadable by the uid the platform runs the tool as (1000, `RunAsUser` in the T2 pod spec); `os.path.isfile` and
-`glob` still see it and `safetensors.safe_open` reports any open failure as FileNotFoundError. Modal runs the same image
-as root, which is why only EKS failed.
+and unreadable by the uid the platform runs the tool as on EKS (1000, `RunAsUser` in the T2 pod spec); `os.path.isfile` and
+`glob` still see it and `safetensors.safe_open` reports any open failure as FileNotFoundError. Modal runs the image's
+default user (root: the image sets no USER and the Modal runner sets no uid), which is why only EKS failed.
 """
 
 from __future__ import annotations
