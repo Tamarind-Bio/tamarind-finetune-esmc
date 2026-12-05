@@ -132,6 +132,10 @@ def main():
     tm_track.log_dataset_safe(prep.train_df, role="train", key=key)
     tm_track.log_dataset_safe(prep.val_df, role="validation", key=key)
 
+    # The public Hugging Face repos the image converts its weights from (Dockerfile), not the UI's "esmc-600m".
+    # 6b is not baked (build_trainer refuses it), so it records nothing.
+    tm.base_model({"300m": "biohub/esmc-300m-2024-12", "600m": "biohub/esmc-600m-2024-12"}.get(prep.size))
+
     # ---- reporting hooks -------------------------------------------------------------------------------------
     best = tm_track.Best("val/score", "max")  # mirrors the callback's own tracker: tells us the best step at the end
 

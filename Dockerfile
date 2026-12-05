@@ -36,7 +36,7 @@ RUN uv pip install --no-cache packaging ninja \
 # (A tarball URL, not git+https.)
 RUN printf 'torch==2.6.0\nnumpy<2\n' > /tmp/constraints.txt \
     && uv pip install --no-cache --constraint /tmp/constraints.txt \
-      https://github.com/Tamarind-Bio/tamarind-cli/archive/23aa8b33d5e0af24c53518a4eb9739329696eecf.tar.gz
+      https://github.com/Tamarind-Bio/tamarind-cli/archive/c8aca7ebf7a488032334caa7f3eb719caeb75183.tar.gz
 
 # The transformers build that ships models/esmc: commit ef32577f55da19a4989cd7b22e004dc43a4998cb (4.57.6), the SHA the
 # built-in image pins. The built-in image installs it from github.com/Biohub/transformers, which now returns 404;
