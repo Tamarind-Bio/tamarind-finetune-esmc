@@ -28,23 +28,26 @@
       "extension": ["csv"],
       "required": true,
       "displayName": "Training Data (CSV)",
-      "descr": "CSV with a sequence column and a property column. For token-classification, the property column should be comma-separated integer labels per residue."
+      "descr": "CSV with a sequence column and a property column. For token-classification, the property column should be comma-separated integer labels per residue.",
+      "example": "esmc-finetune-example.csv"
     },
     {
       "name": "sequenceColumn",
-      "type": "text",
+      "type": "column",
       "required": true,
       "default": "sequence",
       "displayName": "Sequence Column",
-      "descr": "Name of the CSV column containing amino-acid sequences."
+      "descr": "Name of the CSV column containing amino-acid sequences.",
+      "example": "sequence"
     },
     {
       "name": "propertyColumn",
-      "type": "text",
+      "type": "column",
       "required": true,
       "default": "label",
       "displayName": "Property Column",
-      "descr": "Name of the CSV column containing labels (required even for masked-lm, which ignores them)."
+      "descr": "Name of the CSV column containing labels (required even for masked-lm, which ignores them).",
+      "example": "score"
     }
   ]
 }
