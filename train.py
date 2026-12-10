@@ -79,7 +79,9 @@ def prune_callback(keeper: NewestCheckpointOnly):
         "learningRate": tm.Float(3e-4, 1e-9, 1.0),
         "batchSize": tm.Int(2, 1),
         "gradientAccumulation": tm.Int(4, 1),
-        "loraRank": tm.Int(8, 1),
+        "loraRank": tm.Int(
+            8, 1, conditionals=[{"otherSettingName": "trainingMode", "checkType": "equals", "otherSettingValue": "LoRA"}]
+        ),
         "dropout": tm.Float(0.1, 0.0, 1.0),
         "maxLength": tm.Int(1024, 8),
         "seed": tm.Int(42, 0),
