@@ -41,6 +41,7 @@ Hyperparameters (the form settings of the built-in tool that change training; al
 
 | Setting | Type | Default | Meaning |
 |---|---|---|---|
+| `esmcModel` | `esmc-300m` / `esmc-600m` | `esmc-600m` | the pretrained ESMC backbone to finetune (6B is not available) |
 | `trainingMode` | `LoRA` / `Full` | `LoRA` | LoRA adapter, or finetune every weight |
 | `epochs` | int | 20 | passes over the training set |
 | `learningRate` | float | 3e-4 | peak learning rate (the Trainer's default linear decay, no warmup) |
@@ -51,8 +52,7 @@ Hyperparameters (the form settings of the built-in tool that change training; al
 | `maxLength` | int | 1024 | sequences are truncated to this many tokens |
 | `seed` | int | 42 | training seed, **and the seed of the 80/20 split**: a different `seed` is a different validation set, so do not sweep it and compare the scores |
 
-Inputs (not hyperparameters): `esmcModel` (`esmc-300m` or `esmc-600m`, default `esmc-600m`), `taskType` (default
-`regression`), `csvFile`, `sequenceColumn`, `propertyColumn`. The numeric bounds above are sanity bounds added here; the
+Inputs (not hyperparameters): `taskType` (default `regression`), `csvFile`, `sequenceColumn`, `propertyColumn`. The numeric bounds above are sanity bounds added here; the
 built-in form had none.
 
 ## What it reports
@@ -96,7 +96,7 @@ Known behaviour carried over: prediction truncates at 4,096 tokens while trainin
 
 ## Differences from the built-in Tamarind tool
 
-* **Renamed input.** `baseModel` is `esmcModel` here: the platform reads a submit that sets `baseModel` (or `model`, `modelId`,
+* **Renamed setting.** `baseModel` is `esmcModel` here, and a hyperparameter (so a sweep can compare the two sizes): the platform reads a submit that sets `baseModel` (or `model`, `modelId`,
   `trainingJob`, `task`) as attaching a finetuned model, so a tool with a predictor cannot use those names.
 * **Best epoch ships.** The built-in shipped the best epoch too (`load_best_model_at_end`); the difference is that the
   model is now saved through `tm.checkpoint` at every improving epoch, and the platform registers the best by `val/score`.

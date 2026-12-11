@@ -74,6 +74,13 @@ def prune_callback(keeper: NewestCheckpointOnly):
     cpu=3,
     timeout_hours=16,
     hyperparameters={
+        # The base model is a hyperparameter, not a plain input, so a sweep can compare the two sizes.
+        "esmcModel": tm.Choice(
+            "esmc-600m",
+            ["esmc-300m", "esmc-600m"],
+            display_name="Base Model",
+            description="Pretrained ESMC backbone to finetune. 6B finetune is not available.",
+        ),
         "trainingMode": tm.Choice("LoRA", ["LoRA", "Full"]),
         "epochs": tm.Int(20, 1),
         "learningRate": tm.Float(3e-4, 1e-9, 1.0),
@@ -109,18 +116,19 @@ def main():
     sequence_col = _setting("sequenceColumn", "sequence")
     label_col = _setting("propertyColumn", "label")
     seed = int(hp["seed"])
+    base_model = str(hp["esmcModel"])
 
     torch.manual_seed(seed)
     np.random.seed(seed)
     eu.log(
-        f"esmc-finetune: size={eu.resolve_size(_setting('esmcModel'))} task={task_type} mode={hp['trainingMode']} "
+        f"esmc-finetune: size={eu.resolve_size(base_model)} task={task_type} mode={hp['trainingMode']} "
         f"epochs={hp['epochs']} lr={hp['learningRate']} batch={hp['batchSize']} "
         f"grad_accum={hp['gradientAccumulation']} seed={seed}"
     )
 
     prep = et.prepare(
         csv_path=_input_path("csvFile"),
-        base_model=_setting("esmcModel"),
+        base_model=base_model,
         task_type=task_type,
         training_mode=str(hp["trainingMode"]),
         sequence_col=sequence_col,

@@ -7,14 +7,6 @@
   "homeDiskGi": 50,
   "inputs": [
     {
-      "name": "esmcModel",
-      "type": "dropdown",
-      "options": ["esmc-300m", "esmc-600m"],
-      "default": "esmc-600m",
-      "displayName": "Base Model",
-      "descr": "Pretrained ESMC backbone to finetune. 6B finetune is not available."
-    },
-    {
       "name": "taskType",
       "type": "dropdown",
       "options": ["regression", "classification", "token-classification", "masked-lm"],
